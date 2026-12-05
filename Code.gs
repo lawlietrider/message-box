@@ -22,11 +22,11 @@ function doGet(e) {
       return HtmlService.createHtmlOutput('<h2 style="font-family:sans-serif;text-align:center;margin-top:20vh">ไม่มีสิทธิ์เข้าหน้านี้</h2>');
     }
     const t = HtmlService.createTemplateFromFile('Inbox');
-    t.key = JSON.stringify(p.key).replace(/</g, '\\u003c');
+    t.key = JSON.stringify(p.key).replace(/</g, '\\x3c');
     return t.evaluate().setTitle('กล่องข้อความ').addMetaTag('viewport', 'width=device-width, initial-scale=1');
   }
   const t = HtmlService.createTemplateFromFile('Index');
-  t.config = JSON.stringify({ title: SITE_TITLE, description: SITE_DESCRIPTION }).replace(/</g, '\\u003c');
+  t.config = JSON.stringify({ title: SITE_TITLE, description: SITE_DESCRIPTION }).replace(/</g, '\\x3c');
   return t.evaluate().setTitle(SITE_TITLE).addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 

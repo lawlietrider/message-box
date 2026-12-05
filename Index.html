@@ -60,7 +60,7 @@ function showForm() {
     google.script.run
       .withSuccessHandler(showDone)
       .withFailureHandler(err => { btn.disabled = false; btn.textContent = 'ส่งข้อความ'; msg.textContent = err.message || 'ส่งไม่สำเร็จ ลองใหม่อีกครั้ง'; })
-      .sendMessage({ name: f.name.value, contact: f.contact.value, message: f.message.value, website: f.website.value });
+      .sendMessage({ name: f.elements['name'].value, contact: f.contact.value, message: f.message.value, website: f.website.value });
   });
 }
 
