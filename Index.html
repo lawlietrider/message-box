@@ -5,69 +5,197 @@
 <meta charset="utf-8">
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
-  :root { --accent:#2f6fed; --bg:#f4f6fb; --text:#1d2433; --muted:#6b7385; --err:#d93636; }
+  :root { --accent:#2f6fed; --text:#1d2433; --muted:#6b7385; --err:#d93636; --line:#d4d9e3; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:'Sarabun',system-ui,sans-serif; background:linear-gradient(160deg,#e9efff,#f7f4ff); color:var(--text); font-size:17px; min-height:100vh; }
-  .wrap { max-width:560px; margin:0 auto; padding:40px 16px; }
+  .wrap { max-width:560px; margin:0 auto; padding:32px 16px; }
   .card { background:#fff; border-radius:18px; padding:28px; box-shadow:0 8px 30px rgba(40,60,120,.10); }
   h1 { margin:0 0 6px; font-size:28px; }
-  .desc { color:var(--muted); margin:0 0 22px; }
-  label { display:block; font-weight:600; margin:14px 0 6px; }
+  .desc { color:var(--muted); margin:0 0 18px; }
+  label.t { display:block; font-weight:600; margin:14px 0 6px; }
   .opt { color:var(--muted); font-weight:400; font-size:14px; }
-  input,textarea { width:100%; font:inherit; padding:11px 13px; border:1px solid #d4d9e3; border-radius:10px; }
-  textarea { min-height:150px; resize:vertical; }
+  input[type=text],textarea { width:100%; font:inherit; padding:11px 13px; border:1px solid var(--line); border-radius:10px; }
+  textarea { min-height:130px; resize:vertical; }
   input:focus,textarea:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(47,111,237,.15); }
   .hp { position:absolute; left:-9999px; }
   .count { text-align:right; color:var(--muted); font-size:13px; margin-top:4px; }
-  button { width:100%; margin-top:18px; padding:14px; font:inherit; font-weight:700; font-size:18px; color:#fff; background:var(--accent); border:0; border-radius:12px; cursor:pointer; }
-  button:disabled { opacity:.6; cursor:wait; }
+  .drop { margin-top:6px; border:2px dashed var(--line); border-radius:12px; padding:18px; text-align:center; color:var(--muted); cursor:pointer; transition:.15s; }
+  .drop:hover,.drop.over { border-color:var(--accent); background:#f3f6ff; color:var(--accent); }
+  .drop b { color:var(--accent); }
+  .files { display:grid; grid-template-columns:repeat(auto-fill,minmax(96px,1fr)); gap:10px; margin-top:12px; }
+  .f { position:relative; border-radius:10px; overflow:hidden; background:#f1f3f8; aspect-ratio:1; display:flex; align-items:center; justify-content:center; flex-direction:column; font-size:12px; color:var(--muted); text-align:center; padding:4px; }
+  .f img,.f video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .f .ic { font-size:30px; }
+  .f .nm { word-break:break-all; max-height:3.2em; overflow:hidden; }
+  .f .x { position:absolute; top:4px; right:4px; width:24px; height:24px; border-radius:50%; border:0; background:rgba(0,0,0,.6); color:#fff; cursor:pointer; font-size:14px; line-height:24px; padding:0; margin:0; z-index:2; }
+  .f .bar { position:absolute; left:0; bottom:0; height:5px; background:var(--accent); width:0; transition:width .2s; z-index:2; }
+  .f.ok .bar { background:#2fb36b; }
+  .f.bad { outline:2px solid var(--err); }
+  .f .play { position:absolute; z-index:1; font-size:26px; color:#fff; text-shadow:0 1px 6px rgba(0,0,0,.6); }
+  button.send { width:100%; margin-top:18px; padding:14px; font:inherit; font-weight:700; font-size:18px; color:#fff; background:var(--accent); border:0; border-radius:12px; cursor:pointer; }
+  button.send:disabled { opacity:.6; cursor:wait; }
   .msg { color:var(--err); text-align:center; margin-top:10px; min-height:1em; }
   .done { text-align:center; }
   .done .big { font-size:56px; }
-  .link { background:none; color:var(--accent); width:auto; font-weight:600; font-size:16px; padding:6px; }
+  .link { background:none; border:0; color:var(--accent); font:inherit; font-weight:600; cursor:pointer; padding:6px; }
 </style>
 </head>
 <body>
 <div class="wrap"><div class="card" id="app"></div></div>
 <script>
 const CONFIG = <?!= config ?>;
+const CHUNK = 4 * 1024 * 1024; // 4 MB ต่อรอบ (ต้องเป็นทวีคูณของ 256 KB)
 const app = document.getElementById('app');
+let items = [];
+
+function run(fn, ...args) {
+  return new Promise((ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail)[fn](...args));
+}
+function readChunk(blob) {
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1] || '');
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+function icon(type) {
+  if (type.startsWith('video/')) return '🎬';
+  if (type.startsWith('audio/')) return '🎵';
+  if (type.includes('pdf')) return '📕';
+  if (/zip|rar|7z|tar/.test(type)) return '🗜️';
+  return '📄';
+}
+function mb(n) { return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB'; }
 
 function showForm() {
+  items = [];
   app.innerHTML = `
     <h1></h1><p class="desc"></p>
     <form id="f" novalidate>
-      <label>ชื่อ <span class="opt">(ไม่ใส่ก็ได้)</span></label>
-      <input name="name" maxlength="100" autocomplete="name">
-      <label>ช่องทางติดต่อกลับ <span class="opt">(ไม่ใส่ก็ได้ เช่น อีเมล / LINE / เบอร์โทร)</span></label>
-      <input name="contact" maxlength="200">
-      <label>ข้อความ</label>
-      <textarea name="message" maxlength="3000" required></textarea>
+      <label class="t">ชื่อ <span class="opt">(ไม่ใส่ก็ได้)</span></label>
+      <input type="text" id="nameIn" maxlength="100" autocomplete="name">
+      <label class="t">ช่องทางติดต่อกลับ <span class="opt">(ไม่ใส่ก็ได้ เช่น อีเมล / LINE / เบอร์โทร)</span></label>
+      <input type="text" id="contactIn" maxlength="200">
+      <label class="t">ข้อความ</label>
+      <textarea id="messageIn" maxlength="3000"></textarea>
       <div class="count"><span id="n">0</span>/3000</div>
-      <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-      <button type="submit" id="btn">ส่งข้อความ</button>
+      <label class="t">แนบรูป วิดีโอ หรือไฟล์ <span class="opt"></span></label>
+      <div class="drop" id="drop">📎 <b>กดเพื่อเลือกไฟล์</b> หรือลากไฟล์มาวางตรงนี้</div>
+      <input type="file" id="fileIn" multiple hidden>
+      <div class="files" id="files"></div>
+      <input class="hp" id="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <button type="submit" class="send" id="btn">ส่ง</button>
       <div class="msg" id="msg"></div>
     </form>`;
   app.querySelector('h1').textContent = CONFIG.title;
   app.querySelector('.desc').textContent = CONFIG.description;
-  const f = document.getElementById('f'), btn = document.getElementById('btn'), msg = document.getElementById('msg');
-  f.message.addEventListener('input', () => (document.getElementById('n').textContent = f.message.value.length));
-  f.addEventListener('submit', e => {
+  app.querySelector('label.t:nth-of-type(4) .opt').textContent = `(สูงสุด ${CONFIG.maxFiles} ไฟล์ ไฟล์ละไม่เกิน ${CONFIG.maxFileMb} MB)`;
+
+  const $ = id => document.getElementById(id);
+  $('messageIn').addEventListener('input', e => ($('n').textContent = e.target.value.length));
+  const drop = $('drop'), fileIn = $('fileIn');
+  drop.onclick = () => fileIn.click();
+  fileIn.onchange = () => { addFiles(fileIn.files); fileIn.value = ''; };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+
+  $('f').addEventListener('submit', async e => {
     e.preventDefault();
+    const btn = $('btn'), msg = $('msg');
     msg.textContent = '';
-    if (!f.message.value.trim()) { msg.textContent = 'กรุณาพิมพ์ข้อความ'; f.message.focus(); return; }
-    btn.disabled = true; btn.textContent = 'กำลังส่ง…';
-    google.script.run
-      .withSuccessHandler(showDone)
-      .withFailureHandler(err => { btn.disabled = false; btn.textContent = 'ส่งข้อความ'; msg.textContent = err.message || 'ส่งไม่สำเร็จ ลองใหม่อีกครั้ง'; })
-      .sendMessage({ name: f.elements['name'].value, contact: f.contact.value, message: f.message.value, website: f.website.value });
+    const text = $('messageIn').value.trim();
+    if (!text && !items.length) { msg.textContent = 'กรุณาพิมพ์ข้อความหรือแนบไฟล์'; return; }
+    btn.disabled = true;
+    try {
+      const uploads = [];
+      for (let i = 0; i < items.length; i++) {
+        btn.textContent = `กำลังอัปโหลดไฟล์ ${i + 1}/${items.length}…`;
+        uploads.push(await upload(items[i]));
+      }
+      btn.textContent = 'กำลังส่ง…';
+      await run('sendMessage', { name: $('nameIn').value, contact: $('contactIn').value, message: text,
+                                 website: $('website').value, uploads });
+      showDone();
+    } catch (err) {
+      btn.disabled = false; btn.textContent = 'ส่ง';
+      msg.textContent = (err && err.message) || 'ส่งไม่สำเร็จ ลองใหม่อีกครั้ง';
+    }
   });
 }
 
+function addFiles(list) {
+  const msg = document.getElementById('msg');
+  msg.textContent = '';
+  for (const file of list) {
+    if (items.length >= CONFIG.maxFiles) { msg.textContent = `แนบได้สูงสุด ${CONFIG.maxFiles} ไฟล์`; break; }
+    if (file.size > CONFIG.maxFileMb * 1048576) { msg.textContent = `"${file.name}" ใหญ่เกิน ${CONFIG.maxFileMb} MB`; continue; }
+    if (!file.size) continue;
+    items.push({ file, uploadId: null });
+  }
+  renderFiles();
+}
+
+function renderFiles() {
+  const box = document.getElementById('files');
+  box.innerHTML = '';
+  items.forEach((it, i) => {
+    const d = document.createElement('div'); d.className = 'f';
+    const type = it.file.type || '';
+    if (type.startsWith('image/')) {
+      const img = document.createElement('img'); img.src = it.url || (it.url = URL.createObjectURL(it.file)); d.append(img);
+    } else if (type.startsWith('video/')) {
+      const v = document.createElement('video'); v.src = it.url || (it.url = URL.createObjectURL(it.file)); v.muted = true; v.preload = 'metadata';
+      const p = document.createElement('div'); p.className = 'play'; p.textContent = '▶';
+      d.append(v, p);
+    } else {
+      const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = icon(type);
+      const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = it.file.name;
+      const sz = document.createElement('div'); sz.textContent = mb(it.file.size);
+      d.append(ic, nm, sz);
+    }
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'เอาออก';
+    x.onclick = () => { if (it.busy) return; if (it.url) URL.revokeObjectURL(it.url); items.splice(i, 1); renderFiles(); };
+    const bar = document.createElement('div'); bar.className = 'bar';
+    it.bar = bar; it.box = d;
+    d.append(x, bar);
+    box.append(d);
+  });
+}
+
+async function upload(it) {
+  if (it.uploadId && it.done) return it.uploadId;
+  it.busy = true;
+  try {
+    const f = it.file;
+    it.uploadId = await run('startUpload', f.name, f.type || 'application/octet-stream', f.size);
+    for (let off = 0; off < f.size; off += CHUNK) {
+      const b64 = await readChunk(f.slice(off, Math.min(off + CHUNK, f.size)));
+      let tries = 0;
+      for (;;) {
+        try { await run('uploadChunk', it.uploadId, b64, off); break; }
+        catch (err) { if (++tries >= 3) throw err; await new Promise(r => setTimeout(r, 1500 * tries)); }
+      }
+      if (it.bar) it.bar.style.width = Math.round(Math.min(off + CHUNK, f.size) / f.size * 100) + '%';
+    }
+    it.done = true;
+    if (it.box) it.box.classList.add('ok');
+    return it.uploadId;
+  } catch (err) {
+    if (it.box) it.box.classList.add('bad');
+    it.uploadId = null;
+    throw new Error(`อัปโหลด "${it.file.name}" ไม่สำเร็จ: ` + ((err && err.message) || ''));
+  } finally {
+    it.busy = false;
+  }
+}
+
 function showDone() {
-  app.innerHTML = `<div class="done"><div class="big">✅</div><h1>ส่งข้อความแล้ว</h1>
-    <p class="desc">ขอบคุณครับ/ค่ะ เราได้รับข้อความของคุณแล้ว</p>
-    <button class="link" id="again">ส่งอีกข้อความ</button></div>`;
+  items.forEach(it => it.url && URL.revokeObjectURL(it.url));
+  app.innerHTML = `<div class="done"><div class="big">✅</div><h1>ส่งแล้ว</h1>
+    <p class="desc">ขอบคุณครับ/ค่ะ เราได้รับแล้ว</p>
+    <button class="link" id="again">ส่งอีกครั้ง</button></div>`;
   document.getElementById('again').onclick = showForm;
 }
 

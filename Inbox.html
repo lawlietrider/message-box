@@ -29,11 +29,34 @@
   .contact { color:var(--accent); font-size:14px; }
   .time { color:var(--muted); font-size:13px; white-space:nowrap; }
   .body { margin:8px 0 10px; white-space:pre-wrap; word-break:break-word; line-height:1.55; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:8px; margin:10px 0 12px; }
+  .tile { position:relative; aspect-ratio:1; border-radius:10px; overflow:hidden; background:#eef1f7; border:0; padding:0; cursor:pointer; display:flex; flex-direction:column; align-items:center; justify-content:center; color:var(--muted); font-size:12px; text-align:center; }
+  .tile:hover { outline:3px solid var(--accent); }
+  .tile img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .tile .ic { font-size:34px; }
+  .tile .nm { padding:0 6px; word-break:break-all; max-height:3.2em; overflow:hidden; }
+  .tile .play { position:absolute; z-index:1; width:44px; height:44px; border-radius:50%; background:rgba(0,0,0,.55); color:#fff; font-size:20px; display:flex; align-items:center; justify-content:center; }
   .actions { display:flex; gap:8px; }
   .actions button { font-size:14px; padding:4px 10px; }
   .empty { text-align:center; color:var(--muted); padding:60px 0; }
-  .toast { position:fixed; right:16px; bottom:16px; background:var(--text); color:#fff; padding:12px 16px; border-radius:12px; box-shadow:0 6px 20px rgba(0,0,0,.2); max-width:320px; transform:translateY(150%); transition:transform .3s; z-index:10; }
+  .toast { position:fixed; right:16px; bottom:16px; background:var(--text); color:#fff; padding:12px 16px; border-radius:12px; box-shadow:0 6px 20px rgba(0,0,0,.2); max-width:320px; transform:translateY(150%); transition:transform .3s; z-index:30; }
   .toast.show { transform:none; }
+  /* ตัวเปิดดูเต็มจอ */
+  .lb { position:fixed; inset:0; background:rgba(10,12,18,.94); z-index:20; display:none; flex-direction:column; color:#fff; }
+  .lb.open { display:flex; }
+  .lb-top { display:flex; align-items:center; gap:10px; padding:10px 14px; }
+  .lb-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px; }
+  .lb-top a, .lb-top button { color:#fff; background:rgba(255,255,255,.12); border:0; border-radius:8px; padding:6px 12px; text-decoration:none; font-size:14px; cursor:pointer; }
+  .lb-stage { flex:1; display:flex; align-items:center; justify-content:center; position:relative; min-height:0; padding:0 56px 16px; }
+  .lb-stage img { max-width:100%; max-height:100%; object-fit:contain; border-radius:6px; }
+  .lb-stage iframe { width:100%; height:100%; border:0; border-radius:8px; background:#000; }
+  .lb-nav { position:absolute; top:50%; transform:translateY(-50%); width:44px; height:44px; border-radius:50%; border:0; background:rgba(255,255,255,.15); color:#fff; font-size:22px; cursor:pointer; }
+  .lb-nav.prev { left:6px; } .lb-nav.next { right:6px; }
+  .lb-file { text-align:center; }
+  .lb-file .ic { font-size:64px; }
+  .lb-file a { display:inline-block; margin-top:14px; color:#fff; background:var(--accent); padding:10px 18px; border-radius:10px; text-decoration:none; }
+  .spin { width:36px; height:36px; border:4px solid rgba(255,255,255,.2); border-top-color:#fff; border-radius:50%; animation:sp 1s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -49,18 +72,68 @@
 <main id="list"></main>
 <div class="toast" id="toast"></div>
 
+<div class="lb" id="lb">
+  <div class="lb-top">
+    <div class="lb-title" id="lbTitle"></div>
+    <a id="lbOpen" target="_blank" rel="noopener">เปิดใน Drive</a>
+    <a id="lbDown" target="_blank" rel="noopener">ดาวน์โหลด</a>
+    <button id="lbClose">✕ ปิด</button>
+  </div>
+  <div class="lb-stage" id="lbStage"></div>
+</div>
+
 <script>
 const KEY = <?!= key ?>;
 const POLL_MS = 4000;
-let messages = [], known = null, filter = 'all', soundOn = false, audio = null;
+let messages = [], known = null, filter = 'all', soundOn = false, audio = null, lastSig = '';
 const freshIds = new Set();
+const thumbs = new Map();   // fileId -> dataURL | null
+const fulls = new Map();    // fileId -> dataURL
+const thumbQueue = [];
+let thumbBusy = false;
 const list = document.getElementById('list');
 
+function run(fn, ...args) {
+  return new Promise((ok, fail) => google.script.run.withSuccessHandler(ok).withFailureHandler(fail)[fn](...args));
+}
+function kind(f) {
+  const m = f.mime || '';
+  return m.startsWith('image/') ? 'image' : m.startsWith('video/') ? 'video' : 'file';
+}
+function icon(m) {
+  if (m.startsWith('video/')) return '🎬';
+  if (m.startsWith('audio/')) return '🎵';
+  if (m.includes('pdf')) return '📕';
+  if (/zip|rar|7z|tar/.test(m)) return '🗜️';
+  return '📄';
+}
+function mb(n) { return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB'; }
 function fmt(ts) {
   const d = new Date(ts), now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  return sameDay ? d.toLocaleTimeString('th-TH', { hour:'2-digit', minute:'2-digit' })
-                 : d.toLocaleString('th-TH', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+  return d.toDateString() === now.toDateString()
+    ? d.toLocaleTimeString('th-TH', { hour:'2-digit', minute:'2-digit' })
+    : d.toLocaleString('th-TH', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+}
+function safeId(id) { return /^[\w-]+$/.test(id) ? id : ''; }
+
+// ---- รูปย่อ: โหลดทีละไฟล์ ----
+function wantThumb(id) {
+  if (thumbs.has(id) || thumbQueue.includes(id)) return;
+  thumbQueue.push(id); pumpThumbs();
+}
+async function pumpThumbs() {
+  if (thumbBusy) return;
+  thumbBusy = true;
+  while (thumbQueue.length) {
+    const id = thumbQueue.shift();
+    try { thumbs.set(id, await run('getThumb', KEY, id)); } catch (e) { thumbs.set(id, null); }
+    document.querySelectorAll('[data-thumb="' + id + '"]').forEach(paintThumb);
+  }
+  thumbBusy = false;
+}
+function paintThumb(tile) {
+  const url = thumbs.get(tile.dataset.thumb);
+  if (url && !tile.querySelector('img')) { const img = document.createElement('img'); img.src = url; img.alt = ''; tile.prepend(img); }
 }
 
 function render() {
@@ -85,25 +158,114 @@ function render() {
     if (m.contact) { const c = document.createElement('div'); c.className = 'contact'; c.textContent = m.contact; who.append(c); }
     const time = document.createElement('span'); time.className = 'time'; time.textContent = fmt(m.time);
     top.append(who, time);
-    const body = document.createElement('div'); body.className = 'body'; body.textContent = m.message;
+    card.append(top);
+    if (m.message) { const body = document.createElement('div'); body.className = 'body'; body.textContent = m.message; card.append(body); }
+
+    if (m.files && m.files.length) {
+      const grid = document.createElement('div'); grid.className = 'grid';
+      m.files.forEach((f, i) => {
+        const id = safeId(f.id); if (!id) return;
+        const t = document.createElement('button'); t.className = 'tile'; t.title = f.name;
+        const k = kind(f);
+        if (k === 'image' || k === 'video') { t.dataset.thumb = id; wantThumb(id); }
+        if (k === 'video') { const p = document.createElement('div'); p.className = 'play'; p.textContent = '▶'; t.append(p); }
+        if (k !== 'image') {
+          const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = icon(f.mime || '');
+          const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = f.name + ' · ' + mb(f.size || 0);
+          if (k === 'video') { ic.style.display = 'none'; }
+          t.append(ic, nm);
+        }
+        paintThumb(t);
+        t.onclick = () => openViewer(m, i);
+        grid.append(t);
+      });
+      card.append(grid);
+    }
+
     const act = document.createElement('div'); act.className = 'actions';
     const rb = document.createElement('button');
     rb.textContent = m.read ? 'ทำเป็นยังไม่อ่าน' : '✓ อ่านแล้ว';
-    rb.onclick = () => { m.read = !m.read; freshIds.delete(m.id); render(); google.script.run.setRead(KEY, m.id, m.read); };
+    rb.onclick = () => { m.read = !m.read; freshIds.delete(m.id); render(); run('setRead', KEY, m.id, m.read).catch(() => {}); };
     const db = document.createElement('button');
     db.textContent = '🗑 ลบ';
     db.onclick = () => {
       if (db.dataset.confirm) {
         messages = messages.filter(x => x.id !== m.id); render();
-        google.script.run.withFailureHandler(load).deleteMessage(KEY, m.id);
-      } else { db.dataset.confirm = '1'; db.textContent = 'กดอีกครั้งเพื่อลบ'; setTimeout(() => { delete db.dataset.confirm; db.textContent = '🗑 ลบ'; }, 3000); }
+        run('deleteMessage', KEY, m.id).catch(load);
+      } else { db.dataset.confirm = '1'; db.textContent = 'กดอีกครั้งเพื่อลบ (ลบไฟล์แนบด้วย)'; setTimeout(() => { delete db.dataset.confirm; db.textContent = '🗑 ลบ'; }, 3000); }
     };
     act.append(rb, db);
-    card.append(top, body, act);
+    card.append(act);
     list.append(card);
   });
 }
 
+// ---- ตัวเปิดดูเต็มจอ ----
+const lb = document.getElementById('lb'), stage = document.getElementById('lbStage');
+let view = null; // { m, i }
+function openViewer(m, i) {
+  view = { m, i };
+  lb.classList.add('open');
+  if (!m.read) { m.read = true; render(); run('setRead', KEY, m.id, true).catch(() => {}); }
+  showItem();
+}
+function closeViewer() { lb.classList.remove('open'); stage.innerHTML = ''; view = null; }
+function step(d) {
+  if (!view) return;
+  const n = view.m.files.length;
+  view.i = (view.i + d + n) % n;
+  showItem();
+}
+async function showItem() {
+  const f = view.m.files[view.i], id = safeId(f.id), k = kind(f);
+  document.getElementById('lbTitle').textContent = `${view.i + 1}/${view.m.files.length} · ${f.name} (${mb(f.size || 0)})`;
+  document.getElementById('lbOpen').href = 'https://drive.google.com/file/d/' + id + '/view';
+  document.getElementById('lbDown').href = 'https://drive.google.com/uc?export=download&id=' + id;
+  stage.innerHTML = '';
+  if (view.m.files.length > 1) {
+    const p = document.createElement('button'); p.className = 'lb-nav prev'; p.textContent = '‹'; p.onclick = () => step(-1);
+    const n = document.createElement('button'); n.className = 'lb-nav next'; n.textContent = '›'; n.onclick = () => step(1);
+    stage.append(p, n);
+  }
+  if (k === 'image') {
+    const spin = document.createElement('div'); spin.className = 'spin'; stage.append(spin);
+    const cur = view;
+    let url = fulls.get(id);
+    if (!url) { try { url = await run('getFileData', KEY, id); if (url) fulls.set(id, url); } catch (e) {} }
+    if (view !== cur || view.m.files[view.i] !== f) return;
+    spin.remove();
+    if (url) { const img = document.createElement('img'); img.src = url; img.alt = f.name; stage.append(img); }
+    else fileCard(f, id, 'รูปใหญ่เกินจะแสดงในหน้านี้');
+  } else if (k === 'video') {
+    const fr = document.createElement('iframe');
+    fr.src = 'https://drive.google.com/file/d/' + id + '/preview';
+    fr.allow = 'autoplay; fullscreen';
+    fr.allowFullscreen = true;
+    stage.append(fr);
+  } else {
+    fileCard(f, id, '');
+  }
+}
+function fileCard(f, id, note) {
+  const box = document.createElement('div'); box.className = 'lb-file';
+  const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = icon(f.mime || '');
+  const nm = document.createElement('div'); nm.textContent = f.name;
+  box.append(ic, nm);
+  if (note) { const n = document.createElement('div'); n.style.opacity = '.7'; n.textContent = note; box.append(n); }
+  const a = document.createElement('a'); a.href = 'https://drive.google.com/file/d/' + id + '/view'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'เปิดไฟล์';
+  box.append(document.createElement('br'), a);
+  stage.append(box);
+}
+document.getElementById('lbClose').onclick = closeViewer;
+lb.addEventListener('click', e => { if (e.target === stage) closeViewer(); });
+document.addEventListener('keydown', e => {
+  if (!view) return;
+  if (e.key === 'Escape') closeViewer();
+  if (e.key === 'ArrowLeft') step(-1);
+  if (e.key === 'ArrowRight') step(1);
+});
+
+// ---- แจ้งเตือน ----
 function beep() {
   if (!soundOn || !audio) return;
   [880, 1320].forEach((f, i) => {
@@ -114,38 +276,40 @@ function beep() {
     o.start(t); o.stop(t + 0.25);
   });
 }
-
 function toast(text) {
   const t = document.getElementById('toast');
   t.textContent = text; t.classList.add('show');
   clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 4000);
 }
-
 function setStatus(ok) {
   document.getElementById('dot').classList.toggle('off', !ok);
   document.getElementById('status').textContent = ok ? 'อัปเดตสด' : 'เชื่อมต่อไม่ได้ กำลังลองใหม่…';
 }
 
 function load() {
-  google.script.run
-    .withSuccessHandler(data => {
-      setStatus(true);
-      if (known) {
-        const added = data.filter(m => !known.has(m.id));
-        if (added.length) {
-          added.forEach(m => freshIds.add(m.id));
-          beep();
-          toast(added.length === 1 ? '📩 ' + added[0].name + ': ' + added[0].message.slice(0, 60) : '📩 ข้อความใหม่ ' + added.length + ' ข้อความ');
-          setTimeout(() => { added.forEach(m => freshIds.delete(m.id)); render(); }, 8000);
-        }
+  run('getMessages', KEY).then(data => {
+    setStatus(true);
+    if (known) {
+      const added = data.filter(m => !known.has(m.id));
+      if (added.length) {
+        added.forEach(m => freshIds.add(m.id));
+        beep();
+        const a = added[0];
+        const preview = a.message ? a.message.slice(0, 60) : (a.files && a.files.length ? `ส่งไฟล์มา ${a.files.length} ไฟล์` : '');
+        toast(added.length === 1 ? '📩 ' + a.name + ': ' + preview : '📩 ข้อความใหม่ ' + added.length + ' ข้อความ');
+        setTimeout(() => { added.forEach(m => freshIds.delete(m.id)); lastSig = ''; render(); }, 8000);
       }
-      known = new Set(data.map(m => m.id));
+    }
+    known = new Set(data.map(m => m.id));
+    const sig = JSON.stringify(data);
+    if (sig !== lastSig) {
+      lastSig = sig;
+      if (view) { const same = data.find(m => m.id === view.m.id); if (same) view.m = same; }
       messages = data;
       render();
-      setTimeout(load, POLL_MS);
-    })
-    .withFailureHandler(() => { setStatus(false); setTimeout(load, POLL_MS * 2); })
-    .getMessages(KEY);
+    }
+    setTimeout(load, POLL_MS);
+  }).catch(() => { setStatus(false); setTimeout(load, POLL_MS * 2); });
 }
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
