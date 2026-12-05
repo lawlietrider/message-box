@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --accent:#2f6fed; --bg:#f4f6fb; --text:#1d2433; --muted:#6b7385; --new:#fff7d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Sarabun',system-ui,sans-serif; background:var(--bg); color:var(--text); font-size:16px; }
+  header { position:sticky; top:0; z-index:5; background:#fff; border-bottom:1px solid #e3e7ef; padding:14px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:22px; flex:1; }
+  .badge { background:#e5484d; color:#fff; border-radius:999px; padding:1px 9px; font-size:14px; margin-left:6px; vertical-align:middle; }
+  .live { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#2fb36b; animation:pulse 2s infinite; }
+  .dot.off { background:#d93636; animation:none; }
+  @keyframes pulse { 50% { opacity:.3; } }
+  button { font:inherit; border:1px solid #d4d9e3; background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .tabs { display:flex; gap:6px; }
+  .tabs button.on { background:var(--text); color:#fff; border-color:var(--text); }
+  main { max-width:760px; margin:0 auto; padding:18px 14px 60px; }
+  .msg { background:#fff; border-radius:14px; padding:16px 18px; margin-bottom:10px; box-shadow:0 1px 3px rgba(0,0,0,.06); border-left:5px solid transparent; transition:background 1.5s; }
+  .msg.unread { border-left-color:var(--accent); }
+  .msg.fresh { background:var(--new); animation:pop .4s ease-out; }
+  @keyframes pop { from { transform:translateY(-12px); opacity:0; } }
+  .top { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+  .name { font-weight:700; }
+  .contact { color:var(--accent); font-size:14px; }
+  .time { color:var(--muted); font-size:13px; white-space:nowrap; }
+  .body { margin:8px 0 10px; white-space:pre-wrap; word-break:break-word; line-height:1.55; }
+  .actions { display:flex; gap:8px; }
+  .actions button { font-size:14px; padding:4px 10px; }
+  .empty { text-align:center; color:var(--muted); padding:60px 0; }
+  .toast { position:fixed; right:16px; bottom:16px; background:var(--text); color:#fff; padding:12px 16px; border-radius:12px; box-shadow:0 6px 20px rgba(0,0,0,.2); max-width:320px; transform:translateY(150%); transition:transform .3s; z-index:10; }
+  .toast.show { transform:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>กล่องข้อความ <span class="badge" id="badge" hidden>0</span></h1>
+  <div class="tabs">
+    <button data-f="all" class="on">ทั้งหมด</button>
+    <button data-f="unread">ยังไม่อ่าน</button>
+  </div>
+  <button id="sound">🔕 เปิดเสียงแจ้งเตือน</button>
+  <div class="live"><span class="dot" id="dot"></span><span id="status">กำลังโหลด…</span></div>
+</header>
+<main id="list"></main>
+<div class="toast" id="toast"></div>
+
+<script>
+const KEY = <?!= key ?>;
+const POLL_MS = 4000;
+let messages = [], known = null, filter = 'all', soundOn = false, audio = null;
+const freshIds = new Set();
+const list = document.getElementById('list');
+
+function fmt(ts) {
+  const d = new Date(ts), now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  return sameDay ? d.toLocaleTimeString('th-TH', { hour:'2-digit', minute:'2-digit' })
+                 : d.toLocaleString('th-TH', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+}
+
+function render() {
+  const shown = messages.filter(m => filter === 'all' || !m.read);
+  const unread = messages.filter(m => !m.read).length;
+  const badge = document.getElementById('badge');
+  badge.hidden = !unread; badge.textContent = unread;
+
+  list.innerHTML = '';
+  if (!shown.length) {
+    const e = document.createElement('div'); e.className = 'empty';
+    e.textContent = filter === 'unread' ? 'อ่านครบทุกข้อความแล้ว 🎉' : 'ยังไม่มีข้อความ รอข้อความใหม่อยู่…';
+    list.append(e); return;
+  }
+  shown.forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'msg' + (m.read ? '' : ' unread') + (freshIds.has(m.id) ? ' fresh' : '');
+    const top = document.createElement('div'); top.className = 'top';
+    const who = document.createElement('div');
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = m.name;
+    who.append(name);
+    if (m.contact) { const c = document.createElement('div'); c.className = 'contact'; c.textContent = m.contact; who.append(c); }
+    const time = document.createElement('span'); time.className = 'time'; time.textContent = fmt(m.time);
+    top.append(who, time);
+    const body = document.createElement('div'); body.className = 'body'; body.textContent = m.message;
+    const act = document.createElement('div'); act.className = 'actions';
+    const rb = document.createElement('button');
+    rb.textContent = m.read ? 'ทำเป็นยังไม่อ่าน' : '✓ อ่านแล้ว';
+    rb.onclick = () => { m.read = !m.read; freshIds.delete(m.id); render(); google.script.run.setRead(KEY, m.id, m.read); };
+    const db = document.createElement('button');
+    db.textContent = '🗑 ลบ';
+    db.onclick = () => {
+      if (db.dataset.confirm) {
+        messages = messages.filter(x => x.id !== m.id); render();
+        google.script.run.withFailureHandler(load).deleteMessage(KEY, m.id);
+      } else { db.dataset.confirm = '1'; db.textContent = 'กดอีกครั้งเพื่อลบ'; setTimeout(() => { delete db.dataset.confirm; db.textContent = '🗑 ลบ'; }, 3000); }
+    };
+    act.append(rb, db);
+    card.append(top, body, act);
+    list.append(card);
+  });
+}
+
+function beep() {
+  if (!soundOn || !audio) return;
+  [880, 1320].forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f; o.connect(g); g.connect(audio.destination);
+    const t = audio.currentTime + i * 0.15;
+    g.gain.setValueAtTime(0.15, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.start(t); o.stop(t + 0.25);
+  });
+}
+
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.add('show');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 4000);
+}
+
+function setStatus(ok) {
+  document.getElementById('dot').classList.toggle('off', !ok);
+  document.getElementById('status').textContent = ok ? 'อัปเดตสด' : 'เชื่อมต่อไม่ได้ กำลังลองใหม่…';
+}
+
+function load() {
+  google.script.run
+    .withSuccessHandler(data => {
+      setStatus(true);
+      if (known) {
+        const added = data.filter(m => !known.has(m.id));
+        if (added.length) {
+          added.forEach(m => freshIds.add(m.id));
+          beep();
+          toast(added.length === 1 ? '📩 ' + added[0].name + ': ' + added[0].message.slice(0, 60) : '📩 ข้อความใหม่ ' + added.length + ' ข้อความ');
+          setTimeout(() => { added.forEach(m => freshIds.delete(m.id)); render(); }, 8000);
+        }
+      }
+      known = new Set(data.map(m => m.id));
+      messages = data;
+      render();
+      setTimeout(load, POLL_MS);
+    })
+    .withFailureHandler(() => { setStatus(false); setTimeout(load, POLL_MS * 2); })
+    .getMessages(KEY);
+}
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  filter = b.dataset.f;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  render();
+});
+document.getElementById('sound').onclick = e => {
+  soundOn = !soundOn;
+  if (soundOn && !audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  e.target.textContent = soundOn ? '🔔 เสียงเปิดอยู่' : '🔕 เปิดเสียงแจ้งเตือน';
+  e.target.classList.toggle('primary', soundOn);
+  if (soundOn) beep();
+};
+
+load();
+</script>
+</body>
+</html>
